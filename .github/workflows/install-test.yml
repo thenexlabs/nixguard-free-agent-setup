@@ -1,0 +1,46 @@
+name: Install test
+# Runs the macOS and Linux installers on GitHub's own macOS and Ubuntu machines (free for this public repository),
+# pointed at a local manager address so no real security server is contacted, and checks what a customer's
+# computer would end up with: the agent installed, its key in place, the manager address set and the agent running.
+on:
+  pull_request:
+    paths: ['mac/**', 'linux/**', '.github/workflows/install-test.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-13, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run the installer as a customer would
+        shell: bash
+        run: |
+          group=0123456789abcdef01234567
+          suffix=$(printf '%s' "$group" | (command -v sha256sum >/dev/null && sha256sum || shasum -a 256) | cut -c1-6)
+          key=$(printf '123456 ci-endpoint-%s any %s' "$suffix" "$(printf x | (command -v sha256sum >/dev/null && sha256sum || shasum -a 256) | cut -c1-64)" | base64 | tr -d '\n')
+          dir=$([ "$RUNNER_OS" = macOS ] && echo mac || echo linux)
+          set +e
+          sudo bash "$dir/agent-automatic-setup.sh" 127.0.0.1 ci-endpoint "$group" --requires-encryption --agent-key "$key" 2>&1 | tee install.log
+          echo "exit=${PIPESTATUS[0]}" | tee -a install.log
+      - name: Check the result
+        shell: bash
+        run: |
+          set +e
+          root=$([ "$RUNNER_OS" = macOS ] && echo /Library/Ossec || echo /var/ossec)
+          fail=0
+          check() { if eval "$2"; then echo "PASS $1"; else echo "FAIL $1"; fail=1; fi; }
+          check "installer exited 0" "grep -q '^exit=0$' install.log"
+          check "agent installed" "sudo test -x $root/bin/wazuh-control"
+          check "agent key in client.keys" "sudo grep -q '^123456 ci-endpoint-' $root/etc/client.keys"
+          check "manager address set" "sudo grep -q '<address>127.0.0.1</address>' $root/etc/ossec.conf"
+          check "no placeholder address left" "! sudo grep -q 'MANAGER_IP' $root/etc/ossec.conf"
+          check "agent daemon running" "pgrep -x wazuh-agentd >/dev/null"
+          check "config parses (wazuh-agentd -t)" "sudo $root/bin/wazuh-agentd -t"
+          echo '--- ossec.log (last 40 lines)'; sudo tail -40 $root/logs/ossec.log
+          echo '--- version'; sudo cat $root/VERSION 2>/dev/null || sudo $root/bin/wazuh-control info
+          exit $fail
