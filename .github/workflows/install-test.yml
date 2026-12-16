@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, macos-13, ubuntu-latest]
+        os: [macos-latest, macos-15-intel, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -44,3 +44,39 @@ jobs:
           echo '--- ossec.log (last 40 lines)'; sudo tail -40 $root/logs/ossec.log
           echo '--- version'; sudo cat $root/VERSION 2>/dev/null || sudo $root/bin/wazuh-control info
           exit $fail
+
+  # End to end on Linux: a real Wazuh manager in Docker, the agent registered the way NixGuard's free enrollment does
+  # it (POST /agents, then its key handed to the installer), and the manager must see the agent as active.
+  linux-e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start a Wazuh manager
+        run: |
+          docker run -d --name wm -p 1514:1514 -p 1515:1515 -p 55000:55000 wazuh/wazuh-manager:4.9.1
+          for i in $(seq 1 60); do
+            t=$(curl -sk -u 'wazuh-wui:MyS3cr37P450r.*-' -X POST 'https://127.0.0.1:55000/security/user/authenticate?raw=true' || true)
+            [ -n "$t" ] && [ "${#t}" -gt 50 ] && break; sleep 5
+          done
+          echo "TOKEN=$t" >> "$GITHUB_ENV"
+          [ "${#t}" -gt 50 ]
+      - name: Register the agent as NixGuard does, then install with its key
+        run: |
+          group=0123456789abcdef01234567
+          suffix=$(printf '%s' "$group" | sha256sum | cut -c1-6)
+          api() { curl -sk -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' "$@"; }
+          api -X POST https://127.0.0.1:55000/groups -d "{\"group_id\":\"$group\"}"
+          created=$(api -X POST https://127.0.0.1:55000/agents -d "{\"name\":\"ci-endpoint-$suffix\"}")
+          id=$(echo "$created" | jq -r .data.id); key=$(echo "$created" | jq -r .data.key)
+          api -X PUT "https://127.0.0.1:55000/agents/$id/group/$group?force_single_group=true" >/dev/null
+          echo "AGENT_ID=$id" >> "$GITHUB_ENV"
+          set +e
+          sudo bash linux/agent-automatic-setup.sh 127.0.0.1 ci-endpoint "$group" --agent-key "$key" 2>&1 | tail -30
+          echo "exit=${PIPESTATUS[0]}"
+      - name: The manager sees the agent as active
+        run: |
+          for i in $(seq 1 24); do
+            st=$(curl -sk -H "Authorization: Bearer $TOKEN" "https://127.0.0.1:55000/agents?agents_list=$AGENT_ID&select=name,status,os.platform,version" | jq -c '.data.affected_items[0]')
+            echo "$st"; echo "$st" | grep -q '"status":"active"' && exit 0; sleep 5
+          done
+          sudo tail -30 /var/ossec/logs/ossec.log; exit 1
