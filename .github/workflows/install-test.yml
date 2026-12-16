@@ -53,13 +53,13 @@ jobs:
       - uses: actions/checkout@v4
       - name: Start a Wazuh manager
         run: |
-          docker run -d --name wm -p 1514:1514 -p 1515:1515 -p 55000:55000 wazuh/wazuh-manager:4.9.1
+          docker run -d --name wm -e API_USERNAME=wazuh-wui -e 'API_PASSWORD=MyS3cr37P450r.*-' -p 1514:1514 -p 1515:1515 -p 55000:55000 wazuh/wazuh-manager:4.9.1
           for i in $(seq 1 60); do
             t=$(curl -sk -u 'wazuh-wui:MyS3cr37P450r.*-' -X POST 'https://127.0.0.1:55000/security/user/authenticate?raw=true' || true)
-            [ -n "$t" ] && [ "${#t}" -gt 50 ] && break; sleep 5
+            case "$t" in eyJ*) break ;; esac; sleep 5
           done
           echo "TOKEN=$t" >> "$GITHUB_ENV"
-          [ "${#t}" -gt 50 ]
+          case "$t" in eyJ*) ;; *) echo "no API token: $t"; docker logs wm | tail -30; exit 1 ;; esac
       - name: Register the agent as NixGuard does, then install with its key
         run: |
           group=0123456789abcdef01234567
