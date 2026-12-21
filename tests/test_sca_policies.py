@@ -125,9 +125,16 @@ class ScaPolicies(unittest.TestCase):
         # host-firewall: ufw or firewalld, one rule each.
         self.assertEqual(checks[2003]["condition"], "any")
         self.assertEqual(checks[2003]["rules"], ["c:ufw status -> r:^Status:\\s+active", "c:firewall-cmd --state -> r:^running"])
-        # auto-updates
+        # auto-updates: one rule per package manager (apt, dnf-automatic, yum-cron, SUSE timers), condition "any". Wazuh
+        # runs a command without a shell, so each rule runs its whole test in sh -c and matches the word it prints.
         self.assertEqual(checks[2008]["title"], "Automatic security updates are enabled")
-        self.assertEqual(checks[2008]["condition"], "all")
+        self.assertEqual(checks[2008]["condition"], "any")
+        words = ["apt-auto-updates-on", "dnf-auto-updates-on", "yum-cron-on", "suse-auto-updates-on"]
+        self.assertEqual(len(checks[2008]["rules"]), len(words))
+        for rule, word in zip(checks[2008]["rules"], words):
+            self.assertTrue(rule.startswith('c:sh -c "'), rule)
+            self.assertTrue(rule.endswith(f'" -> r:^{word}$'), rule)
+            self.assertIn(f"echo {word}", rule)
 
     def test_command_rules_only_use_the_shell_inside_sh_c(self):
         for f in shell_policies():
@@ -172,7 +179,6 @@ class ScaPolicies(unittest.TestCase):
         self.assertEqual(checks[2006]["rules"], ["c:systemctl is-active auditd -> r:^active$"])
         self.assertTrue(checks[2007]["rules"][0].endswith('&& echo fim-on" -> r:^fim-on$'))
         self.assertEqual(checks[2007]["condition"], "all")
-
 
     def test_every_rule_has_a_known_type_and_patterns_wazuh_can_match(self):
         for f in sorted(SCA.glob("*.yml")):
