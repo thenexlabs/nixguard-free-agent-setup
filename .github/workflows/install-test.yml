@@ -4,7 +4,7 @@ name: Install test
 # computer would end up with: the agent installed, its key in place, the manager address set and the agent running.
 on:
   pull_request:
-    paths: ['mac/**', 'linux/**', '.github/workflows/install-test.yml']
+    paths: ['mac/**', 'linux/**', 'sca/**', '.github/workflows/install-test.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -44,6 +44,22 @@ jobs:
           echo '--- ossec.log (last 40 lines)'; sudo tail -40 $root/logs/ossec.log
           echo '--- version'; sudo cat $root/VERSION 2>/dev/null || sudo $root/bin/wazuh-control info
           exit $fail
+      - name: Run the SOC 2 policy's commands on this Mac
+        if: runner.os == 'macOS'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv" && "$RUNNER_TEMP/venv/bin/pip" install -q pyyaml
+          sudo "$RUNNER_TEMP/venv/bin/python" tests/run_macos_policy.py
+      - name: The agent on this Mac loads and scans the SOC 2 policy
+        if: runner.os == 'macOS'
+        run: |
+          sudo install -m 640 -o root -g wazuh sca/sca_soc2_macos.yml /Library/Ossec/ruleset/sca/sca_soc2_macos.yml
+          echo 'sca.debug=2' | sudo tee -a /Library/Ossec/etc/local_internal_options.conf >/dev/null
+          sudo /Library/Ossec/bin/wazuh-control restart >/dev/null
+          for i in $(seq 1 24); do
+            sudo grep -q "Evaluation finished for policy.*sca_soc2_macos.yml" /Library/Ossec/logs/ossec.log && break; sleep 5
+          done
+          sudo grep -i 'sca_soc2_macos\|sca.*\(warn\|error\)' /Library/Ossec/logs/ossec.log | tail -20
+          sudo grep -q "Evaluation finished for policy.*sca_soc2_macos.yml" /Library/Ossec/logs/ossec.log
 
   # End to end on Linux: a real Wazuh manager in Docker, the agent registered the way NixGuard's free enrollment does
   # it (POST /agents, then its key handed to the installer), and the manager must see the agent as active.
