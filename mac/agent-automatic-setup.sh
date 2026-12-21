@@ -65,6 +65,7 @@ SHARED_AR_BASE_URL="https://raw.githubusercontent.com/thenexlabs/nixguard-agent-
 REMEDIATE_SCRIPT_URL="${SHARED_AR_BASE_URL}/nixguard-remediate.sh"
 UNBLOCK_SCRIPT_URL="${SHARED_AR_BASE_URL}/nixguard-unblock-ip.sh"
 FILEVAULT_SCRIPT_URL="${REPO_BASE_URL}/active-response/filevault_check.sh"
+SOC2_POLICY_URL="https://raw.githubusercontent.com/thenexlabs/nixguard-free-agent-setup/main/sca/sca_soc2_macos.yml"
 
 FIM_CONF_URL="${REPO_BASE_URL}/config/fim.conf"
 FILEVAULT_CONF_URL="${REPO_BASE_URL}/config/filevault.conf"
@@ -243,6 +244,24 @@ install_filevault_monitoring() {
     echo "FileVault monitoring script installed and scheduled."
 }
 
+# --- 9. Install the NixGuard SOC 2 SCA Policy ---
+# A local policy, so it checks this Mac only and may run its own commands (policies the manager sends may not). It is
+# written beside its final name and moved into place only when complete. A failed download is a warning: it never stops
+# the setup, so this always returns 0.
+install_soc2_policy() {
+    echo "--- Installing the NixGuard SOC 2 policy ---"
+    local scaDir="/Library/Ossec/ruleset/sca"
+    local tmp
+    if tmp=$(mktemp "$scaDir/.sca_soc2_macos.XXXXXX") \
+        && curl -fsSL -o "$tmp" "$SOC2_POLICY_URL" && grep -q '^policy:' "$tmp" \
+        && chown root:wazuh "$tmp" && chmod 640 "$tmp" && mv -f "$tmp" "$scaDir/sca_soc2_macos.yml"; then
+        echo "Installed the NixGuard SOC 2 policy."
+    else
+        [ -z "$tmp" ] || rm -f "$tmp" || true
+        echo "WARNING: could not install the SOC 2 policy." >&2
+    fi
+}
+
 configure_manager_ip() {
     echo "--- Manually configuring manager IP to ensure correctness ---"
     local ossecConfPath="/Library/Ossec/etc/ossec.conf"
@@ -282,7 +301,7 @@ install_ar_script
 # so the installer never needs an account token.
 ENCRYPTION_REQUIRED=$REQUIRES_ENCRYPTION
 if [ "$SOC2" = true ]; then
-    echo "No SOC 2 policy for macOS yet; skipping." >&2
+    install_soc2_policy
 fi
 
 # 3. Make the final decision.
