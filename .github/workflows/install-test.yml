@@ -41,6 +41,7 @@ jobs:
           check "no placeholder address left" "! sudo grep -q 'MANAGER_IP' $root/etc/ossec.conf"
           check "agent daemon running" "pgrep -x wazuh-agentd >/dev/null"
           check "config parses (wazuh-agentd -t)" "sudo $root/bin/wazuh-agentd -t"
+          check "the agent reads the log with the results of fixes" "for i in 1 2 3 4 5 6 7 8 9 10 11 12; do sudo grep -q \"Analyzing file: '$root/logs/active-responses.log'\" $root/logs/ossec.log && break; sleep 5; done; [ \$i -lt 12 ]"
           echo '--- ossec.log (last 40 lines)'; sudo tail -40 $root/logs/ossec.log
           echo '--- version'; sudo cat $root/VERSION 2>/dev/null || sudo $root/bin/wazuh-control info
           exit $fail
