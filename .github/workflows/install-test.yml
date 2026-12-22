@@ -87,7 +87,12 @@ jobs:
           suffix=$(printf '%s' "$group" | sha256sum | cut -c1-6)
           api() { curl -sk -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' "$@"; }
           api -X POST https://127.0.0.1:55000/groups -d "{\"group_id\":\"$group\"}"
-          created=$(api -X POST https://127.0.0.1:55000/agents -d "{\"name\":\"ci-endpoint-$suffix\"}")
+          # The API hands out tokens before the manager behind it can register an agent.
+          for i in $(seq 1 24); do
+            created=$(api -X POST https://127.0.0.1:55000/agents -d "{\"name\":\"ci-endpoint-$suffix\"}")
+            [ "$(echo "$created" | jq -r '.data.id // empty')" ] && break
+            echo "not registered yet: $(echo "$created" | jq -c '{title, detail, error}')"; sleep 5
+          done
           id=$(echo "$created" | jq -r .data.id); key=$(echo "$created" | jq -r .data.key)
           api -X PUT "https://127.0.0.1:55000/agents/$id/group/$group?force_single_group=true" >/dev/null
           echo "AGENT_ID=$id" >> "$GITHUB_ENV"
