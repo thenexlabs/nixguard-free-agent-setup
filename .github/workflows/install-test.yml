@@ -4,7 +4,7 @@ name: Install test
 # computer would end up with: the agent installed, its key in place, the manager address set and the agent running.
 on:
   pull_request:
-    paths: ['mac/**', 'linux/**', '.github/workflows/install-test.yml']
+    paths: ['mac/**', 'linux/**', 'sca/**', '.github/workflows/install-test.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -44,6 +44,26 @@ jobs:
           echo '--- ossec.log (last 40 lines)'; sudo tail -40 $root/logs/ossec.log
           echo '--- version'; sudo cat $root/VERSION 2>/dev/null || sudo $root/bin/wazuh-control info
           exit $fail
+      - name: Run the SOC 2 policy's commands on this Mac
+        if: runner.os == 'macOS'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv" && "$RUNNER_TEMP/venv/bin/pip" install -q pyyaml
+          sudo "$RUNNER_TEMP/venv/bin/python" tests/run_macos_policy.py
+      - name: The agent on this Mac loads and scans the SOC 2 policy
+        if: runner.os == 'macOS'
+        run: |
+          sudo install -m 640 -o root -g wazuh sca/sca_soc2_macos.yml /Library/Ossec/ruleset/sca/sca_soc2_macos.yml
+          log=/Library/Ossec/logs/ossec.log
+          echo 'wazuh_modules.debug=2' | sudo tee -a /Library/Ossec/etc/local_internal_options.conf >/dev/null
+          before=$(sudo cat $log | wc -l)
+          sudo /Library/Ossec/bin/wazuh-control restart
+          after() { sudo tail -n +$((before + 1)) $log; }
+          # With no manager to send to, the scan stops at its summary, so the debug lines hold the results.
+          results() { after | grep -o 'ID: 40[0-9][0-9]; Result: .*' | sort -u; }
+          for i in $(seq 1 24); do [ "$(results | wc -l)" -ge 14 ] && break; sleep 5; done
+          results
+          after | grep ' sca.*\(WARNING\|ERROR\)' || true
+          [ "$(results | wc -l)" -eq 14 ]
 
   # End to end on Linux: a real Wazuh manager in Docker, the agent registered the way NixGuard's free enrollment does
   # it (POST /agents, then its key handed to the installer), and the manager must see the agent as active.

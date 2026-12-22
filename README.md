@@ -14,7 +14,7 @@ It is the group-label variant of [nixguard-agent-setup](https://github.com/thene
 - **Group-based enrollment**: the agent is registered with an agent group (`<groups>` in the enrollment block), so endpoints land in the right tenant or policy group.
 - **Clean reinstall**: any existing Wazuh agent is stopped and removed before the new one is installed.
 - **Tuned file integrity monitoring**: rate-limited, low-priority syscheck scans on a 12-hour baseline. On Linux, `/root` is watched in real time, `/home` on a schedule, and per-user cache and config folders are ignored.
-- **Compliance-driven checks**: the NixGuard app adds `--requires-encryption` (Windows: `-requiresEncryption`) when your compliance standards include SOC 2, NIST SP 800-53, ISO 27001, GDPR, HIPAA, PCI DSS, PIPEDA or CIS Controls, and `--soc2` (`-soc2`) for SOC 2. The scripts then install a disk-encryption status check (LUKS, FileVault or BitLocker) and, on Linux and Windows, the NixGuard SOC 2 SCA policy (`sca/`) locally on the endpoint. The scripts never call the NixGuard API.
+- **Compliance-driven checks**: the NixGuard app adds `--requires-encryption` (Windows: `-requiresEncryption`) when your compliance standards include SOC 2, NIST SP 800-53, ISO 27001, GDPR, HIPAA, PCI DSS, PIPEDA or CIS Controls, and `--soc2` (`-soc2`) for SOC 2. The scripts then install a disk-encryption status check (LUKS, FileVault or BitLocker) and the NixGuard SOC 2 SCA policy (`sca/`) locally on the endpoint. The scripts never call the NixGuard API.
 - **Per-agent keys**: the NixGuard app registers each free endpoint itself and adds `--agent-key <key>` (Windows: `-agentKey`) to the command. The script writes that one agent's key to `client.keys` and turns self-enrollment off, so knowing an account's group label is not enough to join its group. Without a key the old self-enrollment path still runs (until the shared manager closes it).
 - **Tenant-unique agent names**: the scripts append a 6-character suffix derived from the group label (`web-01` becomes `web-01-f23132`), so a reinstall replaces only your own earlier agent on a shared manager.
 - **Active response for threat detection and remediation**: installs `remove-threat` (quarantine or delete a flagged file) and `nixguard-remediate` (block an IP, restart a service, or upgrade a package).
@@ -54,10 +54,11 @@ The macOS script takes the group label as its third argument (it used to take an
 
 ```bash
 curl -fsSLO https://raw.githubusercontent.com/thenexlabs/nixguard-free-agent-setup/main/mac/agent-automatic-setup.sh
-sudo bash agent-automatic-setup.sh <manager_address> <agent_name> <group_label> [--requires-encryption]
+sudo bash agent-automatic-setup.sh <manager_address> <agent_name> <group_label> [--requires-encryption] [--soc2]
 ```
 
-With `--requires-encryption` it also installs FileVault monitoring.
+With `--requires-encryption` it also installs FileVault monitoring. With `--soc2` it also installs the SOC 2 checks for
+macOS (`sca/sca_soc2_macos.yml`).
 
 ## Usage
 
