@@ -41,6 +41,7 @@ jobs:
           check "no placeholder address left" "! sudo grep -q 'MANAGER_IP' $root/etc/ossec.conf"
           check "agent daemon running" "pgrep -x wazuh-agentd >/dev/null"
           check "config parses (wazuh-agentd -t)" "sudo $root/bin/wazuh-agentd -t"
+          check "the agent reads the log with the results of fixes" "for i in 1 2 3 4 5 6 7 8 9 10 11 12; do sudo grep -q \"Analyzing file: '$root/logs/active-responses.log'\" $root/logs/ossec.log && break; sleep 5; done; [ \$i -lt 12 ]"
           echo '--- ossec.log (last 40 lines)'; sudo tail -40 $root/logs/ossec.log
           echo '--- version'; sudo cat $root/VERSION 2>/dev/null || sudo $root/bin/wazuh-control info
           exit $fail
@@ -86,7 +87,12 @@ jobs:
           suffix=$(printf '%s' "$group" | sha256sum | cut -c1-6)
           api() { curl -sk -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' "$@"; }
           api -X POST https://127.0.0.1:55000/groups -d "{\"group_id\":\"$group\"}"
-          created=$(api -X POST https://127.0.0.1:55000/agents -d "{\"name\":\"ci-endpoint-$suffix\"}")
+          # The API hands out tokens before the manager behind it can register an agent.
+          for i in $(seq 1 24); do
+            created=$(api -X POST https://127.0.0.1:55000/agents -d "{\"name\":\"ci-endpoint-$suffix\"}")
+            [ "$(echo "$created" | jq -r '.data.id // empty')" ] && break
+            echo "not registered yet: $(echo "$created" | jq -c '{title, detail, error}')"; sleep 5
+          done
           id=$(echo "$created" | jq -r .data.id); key=$(echo "$created" | jq -r .data.key)
           api -X PUT "https://127.0.0.1:55000/agents/$id/group/$group?force_single_group=true" >/dev/null
           echo "AGENT_ID=$id" >> "$GITHUB_ENV"
