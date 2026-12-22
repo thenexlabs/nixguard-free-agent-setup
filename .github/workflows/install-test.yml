@@ -54,7 +54,7 @@ jobs:
         run: |
           sudo install -m 640 -o root -g wazuh sca/sca_soc2_macos.yml /Library/Ossec/ruleset/sca/sca_soc2_macos.yml
           log=/Library/Ossec/logs/ossec.log
-          before=$(sudo wc -l < $log)
+          before=$(sudo cat $log | wc -l)
           sudo /Library/Ossec/bin/wazuh-control restart
           after() { sudo tail -n +$((before + 1)) $log; }
           for i in $(seq 1 36); do
