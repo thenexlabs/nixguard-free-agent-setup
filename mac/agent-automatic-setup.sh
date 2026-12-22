@@ -216,9 +216,12 @@ optimize_syscheck_performance() {
     echo "--- Optimizing Syscheck (FIM) performance to prevent high CPU/IO usage ---"
     local ossecConfPath="/Library/Ossec/etc/ossec.conf"
     
+    # The agent's own folders too: with file numbers (inodes) it reports even /bin/bash as changed at every look, because
+    # it can't hold the long ones of macOS. A changed file still shows by its hash.
+    perl -i -pe 's|<directories([^>]*)>|<directories$1 check_inode="no">| unless /check_inode/' "$ossecConfPath"
     # -0 and no g: only the first <syscheck> block (the agent's own), not the one NixGuard adds.
     # Use perl for robust, cross-platform in-place XML manipulation (bypasses macOS sed quirks)
-    perl -0 -i -pe 's|<syscheck>|<syscheck>\n    <max_eps>50</max_eps>\n    <frequency>43200</frequency>\n    <process_priority>10</process_priority>\n    <sleep>20</sleep>|' "$ossecConfPath"
+    perl -0 -i -pe 's|<syscheck>|<syscheck>\n    <max_eps>50</max_eps>\n    <frequency>43200</frequency>\n    <process_priority>10</process_priority>|' "$ossecConfPath"
     perl -0 -i -pe 's|</syscheck>|    <nodiff>/bin</nodiff>\n    <nodiff>/sbin</nodiff>\n    <nodiff>/usr/bin</nodiff>\n    <nodiff>/usr/sbin</nodiff>\n  </syscheck>|' "$ossecConfPath"
     
     echo "Syscheck performance optimized."
