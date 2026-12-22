@@ -52,6 +52,54 @@ import_agent_key() {
     echo "Agent key installed for $(printf '%s' "$decoded" | cut -d' ' -f2)."
 }
 
+# What could not be downloaded; said at the end instead of a plain success.
+MISSED=()
+
+get() { # <address> <file>: with whichever program this machine has
+    if command -v wget >/dev/null 2>&1; then wget -q --tries=3 --timeout=30 -O "$2" "$1"; else curl -fsSL --retry 3 --retry-delay 2 -o "$2" "$1"; fi
+}
+
+# <address> <file> <mode> <what is missing without it>. A failed download never leaves an empty file in place, and never
+# ends the setup.
+fetch() {
+    local tmp
+    tmp=$(mktemp)
+    if get "$1" "$tmp" && [ -s "$tmp" ] && { [[ "$2" != *.sh ]] || bash -n "$tmp"; } \
+        && sudo install -m "$3" -o root -g wazuh "$tmp" "$2"; then
+        rm -f "$tmp"
+    else
+        rm -f "$tmp"
+        echo "ERROR: could not download $1" >&2
+        MISSED+=("$(basename "$2"): $4")
+        return 1
+    fi
+}
+
+say_missed() {
+    [ "${#MISSED[@]}" -gt 0 ] || return 0
+    echo "WARNING: the NixGuard agent is installed, but the setup is not complete. Could not download:" >&2
+    printf '   - %s\n' "${MISSED[@]}" >&2
+    echo "   Check that this machine can reach raw.githubusercontent.com, then run the same command again." >&2
+}
+
+# Before the old agent goes, so a machine without a connection keeps the agent it has.
+download_agent() {
+    local pkg url
+    case "$distro" in
+        debian|ubuntu|kali)
+            pkg="wazuh-agent_4.9.1-1_${arch/aarch64/arm64}.deb"; url="https://packages.wazuh.com/4.x/apt/pool/main/w/wazuh-agent/$pkg" ;;
+        centos|rhel|fedora)
+            pkg="wazuh-agent-4.9.1-1.${arch/amd64/x86_64}.rpm"; url="https://packages.wazuh.com/4.x/yum/$pkg" ;;
+        *) echo "Unsupported distribution: $distro" >&2; exit 1 ;;
+    esac
+    AGENT_PKG=$(mktemp -d)/$pkg
+    if ! get "$url" "$AGENT_PKG"; then
+        echo "ERROR: could not download the agent from packages.wazuh.com. The agent that was here, if any, is untouched." >&2
+        echo "Check the internet connection, then run the same command again." >&2
+        exit 1
+    fi
+}
+
 # Function to detect the distribution and architecture
 detect_distro_arch() {
     if [ -f /etc/os-release ]; then
@@ -242,26 +290,12 @@ install_wazuh_agent() {
     # ==========================================
     # STEP 1: DISTRO-SPECIFIC PACKAGE INSTALLATION
     # ==========================================
-    if [ "$distro" == "debian" ] || [ "$distro" == "ubuntu" ] || [ "$distro" == "kali" ]; then
-        if [ "$arch" == "amd64" ]; then
-            sudo wget -O wazuh-agent_nixguard_amd64.deb https://packages.wazuh.com/4.x/apt/pool/main/w/wazuh-agent/wazuh-agent_4.9.1-1_amd64.deb
-            sudo DEBIAN_FRONTEND=noninteractive dpkg -i ./wazuh-agent_nixguard_amd64.deb
-        elif [ "$arch" == "aarch64" ]; then
-            sudo wget -O wazuh-agent_nixguard_arm64.deb https://packages.wazuh.com/4.x/apt/pool/main/w/wazuh-agent/wazuh-agent_4.9.1-1_arm64.deb
-            sudo DEBIAN_FRONTEND=noninteractive dpkg -i ./wazuh-agent_nixguard_arm64.deb
-        fi
-    elif [ "$distro" == "centos" ] || [ "$distro" == "rhel" ] || [ "$distro" == "fedora" ]; then
-        if [ "$arch" == "amd64" ]; then
-            sudo wget -O wazuh-agent_nixguard.x86_64.rpm https://packages.wazuh.com/4.x/yum/wazuh-agent-4.9.1-1.x86_64.rpm
-            sudo WAZUH_MANAGER="$WAZUH_MANAGER" WAZUH_AGENT_NAME="$WAZUH_AGENT_NAME" WAZUH_AGENT_GROUP="$WAZUH_AGENT_GROUP" rpm -ihv wazuh-agent_nixguard.x86_64.rpm
-        elif [ "$arch" == "aarch64" ]; then
-            sudo wget -O wazuh-agent_nixguard.aarch64.rpm https://packages.wazuh.com/4.x/yum/wazuh-agent-4.9.1-1.aarch64.rpm
-            sudo WAZUH_MANAGER="$WAZUH_MANAGER" WAZUH_AGENT_NAME="$WAZUH_AGENT_NAME" WAZUH_AGENT_GROUP="$WAZUH_AGENT_GROUP" rpm -ihv wazuh-agent_nixguard.aarch64.rpm
-        fi
+    if [ "${AGENT_PKG##*.}" == deb ]; then
+        sudo DEBIAN_FRONTEND=noninteractive dpkg -i "$AGENT_PKG"
     else
-        echo "Unsupported distribution: $distro"
-        exit 1
+        sudo WAZUH_MANAGER="$WAZUH_MANAGER" WAZUH_AGENT_NAME="$WAZUH_AGENT_NAME" WAZUH_AGENT_GROUP="$WAZUH_AGENT_GROUP" rpm -ihv "$AGENT_PKG"
     fi
+    rm -rf "$(dirname "$AGENT_PKG")"
 
     # Fix dependencies immediately after package installation
     fix_dependencies
@@ -322,25 +356,17 @@ install_wazuh_agent() {
     if [ "$REQUIRES_ENCRYPTION" = true ]; then
         echo "Compliance standards require endpoint encryption tracking. Installing LUKS monitor..."
         luksScriptPath="/var/ossec/bin/luks_check.sh"
-        if sudo wget -q -O "$luksScriptPath" "https://raw.githubusercontent.com/thenexlabs/nixguard-free-agent-setup/main/linux/active-response/luks_check.sh"; then
-            sudo chmod 750 "$luksScriptPath"
-            sudo chown root:wazuh "$luksScriptPath"
+        if fetch "https://raw.githubusercontent.com/thenexlabs/nixguard-free-agent-setup/main/linux/active-response/luks_check.sh" "$luksScriptPath" 750 "the disk encryption check your compliance standards ask for"; then
             (sudo crontab -l 2>/dev/null | grep -v "luks_check.sh" || true; echo "*/10 * * * * $luksScriptPath >/dev/null 2>&1") | sudo crontab -
             if ! sudo grep -q "/var/log/luks_status.log" "$ossecConfPath"; then
                 printf '%s\n' '<ossec_config>' '  <localfile>' '    <location>/var/log/luks_status.log</location>' '    <log_format>json</log_format>' '  </localfile>' '</ossec_config>' | sudo tee -a "$ossecConfPath" >/dev/null
             fi
-        else
-            echo "WARNING: could not download luks_check.sh; encryption check not installed." >&2
         fi
     fi
     if [ "$SOC2" = true ]; then
         # Local policy: it checks this endpoint only, and may run its own commands (remote policies may not).
-        if sudo wget -q -O /var/ossec/ruleset/sca/sca_soc2_linux.yml "https://raw.githubusercontent.com/thenexlabs/nixguard-free-agent-setup/main/sca/sca_soc2_linux.yml"; then
-            sudo chown root:wazuh /var/ossec/ruleset/sca/sca_soc2_linux.yml
-            sudo chmod 640 /var/ossec/ruleset/sca/sca_soc2_linux.yml
+        if fetch "https://raw.githubusercontent.com/thenexlabs/nixguard-free-agent-setup/main/sca/sca_soc2_linux.yml" /var/ossec/ruleset/sca/sca_soc2_linux.yml 640 "the SOC 2 checks"; then
             echo "Installed the NixGuard SOC 2 policy."
-        else
-            echo "WARNING: could not download the SOC 2 policy." >&2
         fi
     fi
 
@@ -358,35 +384,11 @@ install_wazuh_agent() {
     destDir="/var/ossec/active-response/bin"
     sudo mkdir -p $destDir
 
-    # 1. Download the remove-threat.sh script
-    # FIXED: Changed to direct raw.githubusercontent.com URL and added /active-response/ subfolder
-    removeThreatUrl="https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/linux/active-response/remove-threat.sh"
-    removeThreatPath="$destDir/remove-threat.sh"
-    sudo wget -O $removeThreatPath $removeThreatUrl
-    sudo chmod 750 $removeThreatPath
-    sudo chown root:wazuh $removeThreatPath
-
-    # 2. Download the nixguard-remediate.sh script (Added for active remediation)
-    # FIXED: Changed to direct raw.githubusercontent.com URL and added /active-response/ subfolder
-    remediateUrl="https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/linux/active-response/nixguard-remediate.sh"
-    remediatePath="$destDir/nixguard-remediate.sh"
-    sudo wget -O $remediatePath $remediateUrl
-    sudo chmod 750 $remediatePath
-    sudo chown root:wazuh $remediatePath
-
-    # 3. nixguard-unblock-ip.sh removes a NixGuard IP block (run from the NixGuard app's Undo / Unblock)
-    unblockUrl="https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/linux/active-response/nixguard-unblock-ip.sh"
-    unblockPath="$destDir/nixguard-unblock-ip.sh"
-    sudo wget -O $unblockPath $unblockUrl
-    sudo chmod 750 $unblockPath
-    sudo chown root:wazuh $unblockPath
-
-    # 4. nixguard-harden.sh applies or undoes one named endpoint hardening fix (the NixGuard app's Hardening tab)
-    hardenUrl="https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/linux/active-response/nixguard-harden.sh"
-    hardenPath="$destDir/nixguard-harden.sh"
-    sudo wget -O $hardenPath $hardenUrl
-    sudo chmod 750 $hardenPath
-    sudo chown root:wazuh $hardenPath
+    local base="https://raw.githubusercontent.com/thenexlabs/nixguard-agent-setup/main/linux/active-response"
+    fetch "$base/remove-threat.sh" "$destDir/remove-threat.sh" 750 "removing malware NixGuard finds"
+    fetch "$base/nixguard-remediate.sh" "$destDir/nixguard-remediate.sh" 750 "blocking an attacker's address"
+    fetch "$base/nixguard-unblock-ip.sh" "$destDir/nixguard-unblock-ip.sh" 750 "unblocking an address"
+    fetch "$base/nixguard-harden.sh" "$destDir/nixguard-harden.sh" 750 "the fixes in the NixGuard app's Hardening tab"
 
     echo "Active Response remediation configurations added successfully."
 
@@ -406,7 +408,12 @@ install_wazuh_agent() {
     # Verify if the audit rules for monitoring the selected directories are applied
     auditctl -l | grep wazuh_fim
 
-    echo "NixGuard agent setup and started successfully."
+    if ! systemctl is-active --quiet wazuh-agent; then
+        echo "WARNING: the NixGuard agent is installed but not running. Look at: journalctl -u wazuh-agent -n 20" >&2
+    elif [ "${#MISSED[@]}" -eq 0 ]; then
+        echo "NixGuard agent setup and started successfully."
+    fi
+    say_missed
 }
 
 # Main script execution
@@ -417,5 +424,6 @@ fi
 
 # Function calls
 detect_distro_arch
+download_agent
 uninstall_wazuh_agent
 install_wazuh_agent

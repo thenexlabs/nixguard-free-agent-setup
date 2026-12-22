@@ -25,7 +25,7 @@ It is the group-label variant of [nixguard-agent-setup](https://github.com/thene
 | Platform | Requirements |
 | --- | --- |
 | Linux | Debian, Ubuntu or Kali (apt/dpkg) or CentOS, RHEL or Fedora (yum/rpm); x86_64 or aarch64; systemd; root via `sudo` |
-| macOS | Intel (x86_64) or Apple silicon (arm64); root via `sudo`; Homebrew recommended (used to install `jq`) |
+| macOS | Intel (x86_64) or Apple silicon (arm64); root via `sudo` |
 | Windows | 64-bit Windows; PowerShell run as Administrator |
 
 You also need the **address of your NixGuard manager**, an **agent name** for this machine, and your **group label** (all three platforms).
@@ -83,10 +83,31 @@ Run from a clone of this repository (`git clone https://github.com/thenexlabs/ni
 | | Linux | macOS | Windows |
 | --- | --- | --- | --- |
 | Wazuh agent | 4.9.1 (`.deb` / `.rpm`), service `wazuh-agent` | 4.7.4 (`.pkg`), installed under `/Library/Ossec` | 4.9.1 (`.msi`), service `WazuhSvc` |
-| Extra packages | `auditd` and `audispd-plugins` (`audit` on RHEL family), `jq`; runs `apt-get -f install` on Debian family | `jq` via Homebrew if missing | Python 3.12.4 (all users) and PyInstaller, used to build the active-response `.exe` files |
+| Extra packages | `auditd` and `audispd-plugins` (`audit` on RHEL family), `jq`; runs `apt-get -f install` on Debian family | None. Removing malware and blocking an address need `jq` (macOS 15 and later have it); the setup says so if it is missing | Python 3.12.4 (all users) and PyInstaller, used to build the active-response `.exe` files |
 | Encryption check | `luks_check.sh` via root cron every 10 minutes (if required) | `filevault_check.sh` via LaunchDaemon `com.nixguard.filevaultcheck` every 5 minutes (if required) | `bitlocker_check.ps1` via scheduled task `Wazuh-BitLocker-Check` every 5 minutes, as SYSTEM (if required) |
 | Active response | `remove-threat.sh`, `nixguard-remediate.sh`, `nixguard-unblock-ip.sh`, `nixguard-harden.sh` | `remove-threat.sh`, `nixguard-remediate.sh`, `nixguard-unblock-ip.sh` | `remove-threat.exe`, `nixguard-remediate.exe`, `nixguard-unblock-ip.exe` |
-| Config | Replaces FIM `<directories>` in `ossec.conf` (backup saved as `ossec.conf.bak`), sets manager address and group | Appends FIM tuning to `ossec.conf` | Adds FIM directories, tuning and group to `ossec.conf` |
+| Config | Replaces FIM `<directories>` in `ossec.conf` (backup saved as `ossec.conf.bak`), sets manager address and group | Appends [`mac/config/fim.conf`](mac/config/fim.conf) to `ossec.conf` (see [What NixGuard watches on a Mac](#what-nixguard-watches-on-a-mac)) | Adds FIM directories, tuning and group to `ossec.conf` |
+
+If a download fails, the setup tries again, finishes what it can, and ends with a list of what is missing instead of
+saying that it worked. If the agent's own installer can't be downloaded, it stops with exit code 1 before it touches the
+agent that is there.
+
+### What NixGuard watches on a Mac
+
+Besides Wazuh's own list (`/etc` and the system's programs), the setup adds:
+
+| What | Where | When |
+|---|---|---|
+| Start-up items: new, changed, deleted | `/Library/LaunchAgents`, `/Library/LaunchDaemons`, every person's `~/Library/LaunchAgents` | When the agent starts and every 12 hours |
+| The names of all start-up items | The same folders | Every 10 minutes |
+| AI tools' settings | Cursor, Windsurf, VS Code (`mcp.json`), Claude Desktop, Claude Code, Gemini, Codex | When the agent starts and every 12 hours |
+| Downloads: only programs, installers, archives, scripts and Office files with macros, at most 4 folders deep | Every person's `~/Downloads` | When the agent starts and every 12 hours |
+
+NixGuard gets names, sizes, owners, dates and hashes, never what is in a file. Wazuh has no real-time watching on macOS.
+
+macOS hides Downloads from background programs until a person allows it: System Settings > Privacy & Security > Full Disk
+Access > +, then Command-Shift-G and `/Library/Ossec/bin/wazuh-syscheckd`. The setup says so at the end; the rest works
+without it. Macs enrolled before this file existed don't have the list: run the setup again.
 
 **Network:** the agent connects outbound to your NixGuard manager using the standard Wazuh agent ports (1514/TCP for events, 1515/TCP for enrollment; the scripts do not change them). During setup the scripts also make HTTPS requests to `packages.wazuh.com`, `raw.githubusercontent.com` (this repository and [nixguard-agent-setup](https://github.com/thenexlabs/nixguard-agent-setup), which hosts the shared active-response scripts) and on Windows `python.org` and PyPI. No inbound ports are opened.
 
