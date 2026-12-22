@@ -1,13 +1,16 @@
 name: Install test
-# Runs the macOS and Linux installers on GitHub's own macOS and Ubuntu machines (free for this public repository),
+# Runs the installers on GitHub's own macOS, Ubuntu and Windows machines (free for this public repository),
 # pointed at a local manager address so no real security server is contacted, and checks what a customer's
 # computer would end up with: the agent installed, its key in place, the manager address set and the agent running.
 on:
   pull_request:
-    paths: ['mac/**', 'linux/**', 'sca/**', '.github/workflows/install-test.yml']
+    paths: ['mac/**', 'linux/**', 'windows/**', 'tests/setup-offline.sh', 'sca/**', '.github/workflows/install-test.yml']
   workflow_dispatch:
 permissions:
   contents: read
+env:
+  # The setup scripts download the rest from main. Here they get this branch's files instead.
+  HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
 jobs:
   install:
     strategy:
@@ -24,8 +27,10 @@ jobs:
           suffix=$(printf '%s' "$group" | (command -v sha256sum >/dev/null && sha256sum || shasum -a 256) | cut -c1-6)
           key=$(printf '123456 ci-endpoint-%s any %s' "$suffix" "$(printf x | (command -v sha256sum >/dev/null && sha256sum || shasum -a 256) | cut -c1-64)" | base64 | tr -d '\n')
           dir=$([ "$RUNNER_OS" = macOS ] && echo mac || echo linux)
+          echo "KEY=$key" >> "$GITHUB_ENV"
+          sed "s#/nixguard-free-agent-setup/main/#/nixguard-free-agent-setup/$HEAD/#" "$dir/agent-automatic-setup.sh" > /tmp/setup.sh
           set +e
-          sudo bash "$dir/agent-automatic-setup.sh" 127.0.0.1 ci-endpoint "$group" --requires-encryption --agent-key "$key" 2>&1 | tee install.log
+          sudo bash /tmp/setup.sh 127.0.0.1 ci-endpoint "$group" --requires-encryption --agent-key "$key" 2>&1 | tee install.log
           echo "exit=${PIPESTATUS[0]}" | tee -a install.log
       - name: Check the result
         shell: bash
@@ -42,6 +47,8 @@ jobs:
           check "agent daemon running" "pgrep -x wazuh-agentd >/dev/null"
           check "config parses (wazuh-agentd -t)" "sudo $root/bin/wazuh-agentd -t"
           check "the agent reads the log with the results of fixes" "for i in 1 2 3 4 5 6 7 8 9 10 11 12; do sudo grep -q \"Analyzing file: '$root/logs/active-responses.log'\" $root/logs/ossec.log && break; sleep 5; done; [ \$i -lt 12 ]"
+          check "nothing failed to download" "! grep -q 'could not download' install.log"
+          [ "$RUNNER_OS" != macOS ] || check "the Mac list of watched files is in place" "sudo grep -q nixguard-mac-persistence $root/etc/ossec.conf"
           echo '--- ossec.log (last 40 lines)'; sudo tail -40 $root/logs/ossec.log
           echo '--- version'; sudo cat $root/VERSION 2>/dev/null || sudo $root/bin/wazuh-control info
           exit $fail
@@ -65,6 +72,46 @@ jobs:
           results
           after | grep ' sca.*\(WARNING\|ERROR\)' || true
           [ "$(results | wc -l)" -eq 14 ]
+      - name: The setup again, with downloads blocked
+        run: bash tests/setup-offline.sh
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - name: The whole setup, then with downloads blocked
+        run: |
+          $setup = "$env:RUNNER_TEMP\setup.ps1"
+          (Get-Content windows/agent-automatic-setup.ps1 -Raw).Replace('/nixguard-free-agent-setup/main/', "/nixguard-free-agent-setup/$env:HEAD/") | Set-Content $setup
+          $hosts = 'C:\Windows\System32\drivers\etc\hosts'
+          $group = '0123456789abcdef01234567'
+          $suffix = (-join ([System.Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($group)) | ForEach-Object { $_.ToString('x2') })).Substring(0, 6)
+          $key = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("123456 ci-endpoint-$suffix any " + ('a' * 64)))
+          # Windows PowerShell, because that is what customers have.
+          function Set-Up {
+            $said = powershell.exe -NoProfile -ExecutionPolicy Bypass -File $setup -agentName ci-endpoint -ipAddress 127.0.0.1 -groupLabel $group -requiresEncryption -soc2 -agentKey $key *>&1 | Out-String -Width 300
+            Write-Host "--- exit $LASTEXITCODE"; Write-Host $said.Substring([Math]::Max(0, $said.Length - 4000)); $said
+          }
+          function Block($name) { Add-Content $hosts "`r`n127.0.0.1 $name"; ipconfig /flushdns | Out-Null }
+          function Assert-Running { Start-Sleep 5; if ((Get-Service WazuhSvc).Status -ne 'Running') { throw 'the agent does not run' } }
+          $said = Set-Up
+          if ($LASTEXITCODE -or $said -notmatch 'set up and started successfully') { throw 'the setup did not say that it worked' }
+          foreach ($n in 'remove-threat', 'nixguard-remediate', 'nixguard-unblock-ip') {
+            if (-not (Test-Path "C:\Program Files (x86)\ossec-agent\active-response\bin\$n.exe")) { throw "the setup did not install $n.exe" }
+          }
+          Assert-Running
+          Block 'raw.githubusercontent.com'
+          $said = Set-Up
+          if ($LASTEXITCODE -or $said -notmatch 'setup is not complete' -or $said -notmatch 'remove-threat.exe: removing' -or $said -match 'started successfully') { throw 'the setup hid what is missing' }
+          Assert-Running
+          Block 'packages.wazuh.com'
+          $said = Set-Up
+          if ($LASTEXITCODE -ne 1 -or $said -notmatch 'could not download the agent') { throw 'the setup did not stop' }
+          if ((Get-Service WazuhSvc).Status -ne 'Running') { throw 'the old agent is gone' }
+          exit 0
 
   # End to end on Linux: a real Wazuh manager in Docker, the agent registered the way NixGuard's free enrollment does
   # it (POST /agents, then its key handed to the installer), and the manager must see the agent as active.
