@@ -17,7 +17,7 @@ setup
 check "without NixGuard's downloads the agent is still set up" "[ $code = 0 ] && running"
 check "the setup says it is not complete" "grep -q 'not complete' setup.log && ! grep -q 'started successfully\|complete and running' setup.log"
 check "and names what is missing" "grep -q 'remove-threat.sh: ' setup.log && grep -q 'sca_soc2' setup.log"
-check "no empty script is left behind" "! sudo ls $root/active-response/bin | grep -q '^nixguard-\|^remove-threat'"
+check "no empty script is left behind" "[ -z \"\$(sudo find $root/active-response $root/ruleset/sca -type f -size 0)\" ]"
 
 echo '127.0.0.1 packages.wazuh.com' | sudo tee -a /etc/hosts >/dev/null
 pid=$(pgrep -x wazuh-agentd)
