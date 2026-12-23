@@ -331,11 +331,10 @@ install_wazuh_agent() {
 
     # Multi-Tenant Regex Ignores (Covers all users on shared servers dynamically)
     ignore_directories=(
-        "<ignore type=\"sregex\">^/home/[^/]+/\.cache</ignore>"
-        "<ignore type=\"sregex\">^/home/[^/]+/\.mozilla</ignore>"
-        "<ignore type=\"sregex\">^/home/[^/]+/\.config</ignore>"
-        "<ignore type=\"sregex\">^/home/[^/]+/\.local</ignore>"
-        "<ignore type=\"sregex\">^/home/[^/]+/\.xsession-errors</ignore>"
+        # "sregex" knows only ^ $ and |, so "[^/]+" and "\." never matched anything. Only storage that nothing runs from:
+        # .config holds start-up programs and stays watched.
+        "<ignore type=\"sregex\">/node_modules/|/node_modules$|/.git/objects/|/.git/logs/|/.git/refs/|/.local/share/Trash/|/.xsession-errors$|/.xsession-errors.old$</ignore>"
+        "<ignore type=\"sregex\">/.cache/google-chrome/|/.cache/chromium/|/.cache/microsoft-edge/|/.cache/BraveSoftware/|/.cache/mozilla/|/.cache/thumbnails/|/.cache/fontconfig/|/.cache/mesa_shader_cache/|/.cache/mesa_shader_cache_db/|/.npm/_cacache/</ignore>"
         "<ignore>/root/.wget-hsts</ignore>"
         "<ignore>/root/.rpmdb</ignore>"
     )
