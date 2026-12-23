@@ -305,6 +305,16 @@ Set-Content -Path $configPath -Value $config
                         Write-Host "Added FIM rule to monitor '$fimPath' for tampering."
                     }
                 }
+                # What the agent itself writes all day in its own folder. Its programs, settings, keys and logs stay watched.
+                # "sregex" knows only ^ $ and |; a backslash is a plain letter.
+                foreach ($own in @("\ossec-agent\queue\|\ossec-agent\rids\|\ossec-agent\tmp\", "\ossec-agent\wazuh-agent.state$|\ossec-agent\wazuh-logcollector.state$")) {
+                    if (-not ($syscheckNode.ignore | Where-Object { $_.'#text' -eq $own })) {
+                        $ownNode = $ossecConf.CreateElement('ignore')
+                        $ownNode.SetAttribute('type', 'sregex')
+                        $ownNode.InnerText = $own
+                        $syscheckNode.AppendChild($ownNode) | Out-Null
+                    }
+                }
             } else {
                 Write-Warning "Could not find '<syscheck>' node in ossec.conf to add FIM rule."
             }
