@@ -333,8 +333,8 @@ install_wazuh_agent() {
     ignore_directories=(
         # "sregex" knows only ^ $ and |, so "[^/]+" and "\." never matched anything. Only storage that nothing runs from:
         # .config holds start-up programs and stays watched.
-        "<ignore type=\"sregex\">node_modules|/.git/objects/|/.git/logs/|/.git/refs/|/.local/share/Trash/|/.xsession-errors</ignore>"
-        "<ignore type=\"sregex\">/.cache/google-chrome/|/.cache/chromium/|/.cache/microsoft-edge/|/.cache/BraveSoftware/|/.cache/mozilla/|/.cache/thumbnails/|/.cache/fontconfig/|/.cache/mesa_shader_cache|/.npm/_cacache/</ignore>"
+        "<ignore type=\"sregex\">/node_modules/|/node_modules$|/.git/objects/|/.git/logs/|/.git/refs/|/.local/share/Trash/|/.xsession-errors$|/.xsession-errors.old$</ignore>"
+        "<ignore type=\"sregex\">/.cache/google-chrome/|/.cache/chromium/|/.cache/microsoft-edge/|/.cache/BraveSoftware/|/.cache/mozilla/|/.cache/thumbnails/|/.cache/fontconfig/|/.cache/mesa_shader_cache/|/.cache/mesa_shader_cache_db/|/.npm/_cacache/</ignore>"
         "<ignore>/root/.wget-hsts</ignore>"
         "<ignore>/root/.rpmdb</ignore>"
     )
