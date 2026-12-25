@@ -10,7 +10,7 @@ It is the group-label variant of [nixguard-agent-setup](https://github.com/thene
 
 ## Features
 
-- **Cross-platform endpoint security agent**: Linux (Debian, Ubuntu, Kali, CentOS, RHEL, Fedora), macOS (Intel and Apple silicon) and Windows.
+- **Cross-platform endpoint security agent**: Linux (Debian, Ubuntu, Kali, CentOS, RHEL, Fedora, Amazon Linux 2 and 2023), macOS (Intel and Apple silicon) and Windows.
 - **Group-based enrollment**: the agent is registered with an agent group (`<groups>` in the enrollment block), so endpoints land in the right tenant or policy group.
 - **Clean reinstall**: any existing Wazuh agent is stopped and removed before the new one is installed.
 - **Tuned file integrity monitoring**: rate-limited, low-priority syscheck scans on a 12-hour baseline. On Linux, `/root` is watched in real time, `/home` on a schedule, and per-user cache and config folders are ignored.
@@ -24,7 +24,7 @@ It is the group-label variant of [nixguard-agent-setup](https://github.com/thene
 
 | Platform | Requirements |
 | --- | --- |
-| Linux | Debian, Ubuntu or Kali (apt/dpkg) or CentOS, RHEL or Fedora (yum/rpm); x86_64 or aarch64; systemd; root via `sudo` |
+| Linux | Debian, Ubuntu or Kali (apt/dpkg) or CentOS, RHEL, Fedora or Amazon Linux 2 or 2023 (yum/rpm); x86_64 or aarch64; systemd; root via `sudo` |
 | macOS | Intel (x86_64) or Apple silicon (arm64); root via `sudo` |
 | Windows | 64-bit Windows; PowerShell run as Administrator |
 
@@ -91,6 +91,17 @@ Run from a clone of this repository (`git clone https://github.com/thenexlabs/ni
 If a download fails, the setup tries again, finishes what it can, and ends with a list of what is missing instead of
 saying that it worked. If the agent's own installer can't be downloaded, it stops with exit code 1 before it touches the
 agent that is there.
+
+### Amazon Linux
+
+Amazon Linux 2 and 2023. Older versions are refused before anything changes. Setup installs only what the machine lacks: `curl`, `wget`, `jq`, `audit`,
+`iptables` (it adds no rules) and, for the disk encryption check, `cronie`, with cron switched on.
+Amazon Linux 2023 ships the audit rule `-a task,never`, which stops the kernel from auditing any program. Setup
+comments it out in `/etc/audit/rules.d/audit.rules` and loads the rules again; uninstalling does not put it back.
+
+`bash tests/amazon-linux.sh` (Docker, about 3 minutes) runs the setup, a failed setup, a second setup and the uninstall on both versions
+against a real Wazuh manager, and checks the scans, an SSH alert and an IP block. It uses Amazon's container images on x86_64.
+**Not tried yet:** a real EC2 machine, ARM64 (Graviton), SELinux, and `auditd` running with the audit rules loaded in Amazon's own kernel.
 
 ### What NixGuard watches on a Mac
 

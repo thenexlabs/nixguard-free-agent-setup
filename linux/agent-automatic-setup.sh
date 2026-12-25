@@ -88,7 +88,7 @@ download_agent() {
     case "$distro" in
         debian|ubuntu|kali)
             pkg="wazuh-agent_4.9.1-1_${arch/aarch64/arm64}.deb"; url="https://packages.wazuh.com/4.x/apt/pool/main/w/wazuh-agent/$pkg" ;;
-        centos|rhel|fedora)
+        centos|rhel|fedora|amzn)
             pkg="wazuh-agent-4.9.1-1.${arch/amd64/x86_64}.rpm"; url="https://packages.wazuh.com/4.x/yum/$pkg" ;;
         *) echo "Unsupported distribution: $distro" >&2; exit 1 ;;
     esac
@@ -110,6 +110,11 @@ detect_distro_arch() {
         exit 1
     fi
 
+    if [ "$distro" = amzn ] && [ "${VERSION_ID:-}" != 2 ] && [ "${VERSION_ID:-}" != 2023 ]; then
+        echo "Error: Amazon Linux ${VERSION_ID:-(unknown version)} is not supported. NixGuard needs Amazon Linux 2 or 2023. Nothing was changed." >&2
+        exit 1
+    fi
+
     arch=$(uname -m)
     if [ "$arch" == "x86_64" ]; then
         arch="amd64"
@@ -118,6 +123,43 @@ detect_distro_arch() {
     else
         echo "Unsupported architecture: $arch"
         exit 1
+    fi
+}
+
+# In the system's own folders: the agent runs as root and never sees a copy in somebody's home folder.
+has_system_tool() { sudo env PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin sh -c 'command -v "$1"' _ "$1" >/dev/null 2>&1; }
+
+# Amazon Linux: only what this machine lacks. Its own "curl-minimal" clashes with the curl package, and version 2023
+# comes without cron and without a firewall tool. Runs before the old agent goes, so a failure here changes nothing.
+install_amazon_packages() {
+    local missing=()
+    has_system_tool curl || missing+=(curl)
+    has_system_tool wget || missing+=(wget)
+    has_system_tool jq || missing+=(jq)
+    has_system_tool auditctl || missing+=(audit)
+    # Blocking an attacker's address and isolating a hacked machine need it. Installing it adds no rules.
+    has_system_tool iptables || missing+=(iptables)
+    # The disk encryption check runs from cron.
+    [ "$REQUIRES_ENCRYPTION" != true ] || has_system_tool crontab || missing+=(cronie)
+    if [ "${#missing[@]}" -gt 0 ] && ! sudo yum install -y -q "${missing[@]}"; then
+        echo "ERROR: could not install ${missing[*]} from Amazon's package repositories. The agent that was here, if any, is untouched." >&2
+        echo "Check that this machine can reach the internet (in a private subnet it needs a NAT gateway), then run the same command again." >&2
+        exit 1
+    fi
+    if [ "$REQUIRES_ENCRYPTION" = true ] && ! sudo systemctl enable --now crond; then
+        echo "WARNING: cron did not start, so the disk encryption check will not run. Look at: systemctl status crond" >&2
+    fi
+}
+
+# Amazon Linux 2023 ships "-a task,never", which keeps the kernel from auditing any program. Commented out, not deleted.
+# auditd refuses "systemctl restart" there, so the rules are loaded again instead.
+allow_amazon_auditing() {
+    local rules=/etc/audit/rules.d/audit.rules off='^[[:space:]]*-a[[:space:]]+(task,never|never,task)'
+    sudo grep -qsE "$off" "$rules" || return 0
+    sudo sed -i -E "s/$off/# Turned off by NixGuard, it stops all auditing: &/" "$rules"
+    # Rules locked with "-e 2" stay as they are until a restart, and augenrules may not say so.
+    if ! sudo augenrules --load >/dev/null 2>&1 || sudo auditctl -l 2>/dev/null | grep -qE "$off"; then
+        echo "WARNING: could not load the audit rules now; they load at the next restart." >&2
     fi
 }
 
@@ -130,7 +172,7 @@ uninstall_wazuh_agent() {
         else
             echo "wazuh-agent is not installed"
         fi
-    elif [ "$distro" == "centos" ] || [ "$distro" == "rhel" ] || [ "$distro" == "fedora" ]; then
+    elif [ "$distro" == "centos" ] || [ "$distro" == "rhel" ] || [ "$distro" == "fedora" ] || [ "$distro" == "amzn" ]; then
         if systemctl list-units --full --all | grep -Fq 'wazuh-agent'; then
             sudo systemctl stop wazuh-agent
             sudo rpm -e wazuh-agent
@@ -173,12 +215,14 @@ fix_dependencies() {
             echo "Failed to start auditd on $distro. Please check the logs for more details."
             return 1
         fi
-    elif [ "$distro" == "centos" ] || [ "$distro" == "rhel" ] || [ "$distro" == "fedora" ]; then
-        sudo yum install -y audit
+    elif [ "$distro" == "centos" ] || [ "$distro" == "rhel" ] || [ "$distro" == "fedora" ] || [ "$distro" == "amzn" ]; then
+        # On Amazon Linux install_amazon_packages already did this.
+        [ "$distro" == "amzn" ] || sudo yum install -y audit
         if [ $? -ne 0 ]; then
             echo "Failed to install auditd on $distro. Please check the logs for more details."
             return 1
         fi
+        [ "$distro" != amzn ] || allow_amazon_auditing
         sudo systemctl enable auditd
         sudo systemctl start auditd
         if [ $? -ne 0 ]; then
@@ -191,7 +235,7 @@ fix_dependencies() {
     fi
 
     # Ensure auditd is not disabled by default
-    if auditctl -l | grep -q '^-a never,task'; then
+    if [ "$distro" != "amzn" ] && auditctl -l | grep -q '^-a never,task'; then
         sudo sed -i '/^-a never,task/d' /etc/audit/rules.d/audit.rules
         sudo systemctl restart auditd
     fi
@@ -311,11 +355,20 @@ install_wazuh_agent() {
     # Define the enrollment section
     ENROLLMENT_SECTION="<enrollment>\n\t<enabled>yes</enabled>\n\t<manager_address>${WAZUH_MANAGER}</manager_address>\n\t<agent_name>${WAZUH_AGENT_NAME}</agent_name>\n</enrollment>"
 
-    # Add the enrollment section to the ossec.conf file
+    # Add the enrollment section to the ossec.conf file, in place of the one the .rpm package writes by itself. Taking
+    # away only its opening tag left a file the agent could not read. Written back into the same file: owner and mode stay.
+    local newConf
+    newConf=$(mktemp)
     sudo awk -v enrollment="$ENROLLMENT_SECTION" '
         /<client>/ { print; print enrollment; next }
-        !/<enrollment>/ { print }
-    ' "$ossecConfPath" > temp_ossec.conf && sudo mv temp_ossec.conf "$ossecConfPath"
+        /<enrollment>/ { inside = 1 }
+        !inside { print }
+        /<\/enrollment>/ { inside = 0 }
+    ' "$ossecConfPath" > "$newConf" && [ -s "$newConf" ] && sudo tee "$ossecConfPath" < "$newConf" >/dev/null || {
+        echo "ERROR: could not write $ossecConfPath. Check that the disk is not full, then run the same command again." >&2
+        rm -f "$newConf"; exit 1
+    }
+    rm -f "$newConf"
 
     # Ensure the group section exists (Critical for multi-tenant shared servers)
     if ! grep -q '<groups>' "$ossecConfPath"; then
@@ -424,5 +477,6 @@ fi
 # Function calls
 detect_distro_arch
 download_agent
+[ "$distro" != amzn ] || install_amazon_packages
 uninstall_wazuh_agent
 install_wazuh_agent
