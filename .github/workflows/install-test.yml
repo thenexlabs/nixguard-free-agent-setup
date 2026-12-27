@@ -101,7 +101,15 @@ jobs:
           if ($LASTEXITCODE -or $said -notmatch 'set up and started successfully') { throw 'the setup did not say that it worked' }
           foreach ($n in 'remove-threat', 'nixguard-remediate', 'nixguard-unblock-ip') {
             if (-not (Test-Path "C:\Program Files (x86)\ossec-agent\active-response\bin\$n.exe")) { throw "the setup did not install $n.exe" }
+            # The agent runs it as SYSTEM, so nobody but Windows and administrators may change it. An owner may always do so.
+            $acl = Get-Acl "C:\Program Files (x86)\ossec-agent\active-response\bin\$n.exe"; $sid = [Security.Principal.SecurityIdentifier]
+            $write = [Security.AccessControl.FileSystemRights]'WriteData, AppendData, WriteAttributes, WriteExtendedAttributes, Delete, ChangePermissions, TakeOwnership'
+            $who = @($acl.GetOwner($sid).Value) + @($acl.GetAccessRules($true, $true, $sid) | Where-Object { $_.AccessControlType -eq 'Allow' -and ($_.FileSystemRights -band $write) } | ForEach-Object { $_.IdentityReference.Value })
+            # SYSTEM, administrators, "the owner" of a folder's inherited rights, and Windows' own installer.
+            $who = @($who | Where-Object { $_ -notin 'S-1-5-18', 'S-1-5-32-544', 'S-1-3-0', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464' })
+            if ($who) { throw "$n.exe can be changed by $($who -join ', ')" }
           }
+          if (Get-ChildItem 'C:\Program Files (x86)\ossec-agent' -Filter 'nixguard-build-*') { throw 'the setup left its build folder behind' }
           Assert-Running
           Block 'raw.githubusercontent.com'
           $said = Set-Up
