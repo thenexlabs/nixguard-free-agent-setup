@@ -55,8 +55,23 @@ import_agent_key() {
 # What could not be downloaded; said at the end instead of a plain success.
 MISSED=()
 
+# How long the setup has spent on downloads that failed, waits included. Up to 4 minutes for the whole setup: a server that
+# is busy (GitHub answers "too many requests" to a whole office at once) mostly answers again within one or two.
+WAITED=0
+patient() { # <command that downloads>: again until it works or the time is up
+    local wait=3 since
+    while :; do
+        since=$SECONDS
+        "$@" && return 0
+        if [ $((WAITED + SECONDS - since + wait)) -gt 240 ]; then WAITED=$((WAITED + SECONDS - since)); return 1; fi
+        echo "The download server did not answer. Trying again in $wait seconds..." >&2
+        sleep "$wait"
+        WAITED=$((WAITED + SECONDS - since)); wait=$((wait * 2 > 60 ? 60 : wait * 2))
+    done
+}
+
 get() { # <address> <file>: with whichever program this machine has
-    if command -v wget >/dev/null 2>&1; then wget -q --tries=3 --timeout=30 -O "$2" "$1"; else curl -fsSL --retry 3 --retry-delay 2 -o "$2" "$1"; fi
+    if command -v wget >/dev/null 2>&1; then patient wget -q --tries=1 --timeout=30 -O "$2" "$1"; else patient curl -fsSL --connect-timeout 30 -o "$2" "$1"; fi
 }
 
 # <address> <file> <mode> <what is missing without it>. A failed download never leaves an empty file in place, and never
